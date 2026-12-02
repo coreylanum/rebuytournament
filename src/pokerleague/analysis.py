@@ -153,20 +153,36 @@ def analyze(parsed: ParsedLogs) -> dict:
     for ev in events:
         if ev.kind in ("entered", "joined") and ev.pid:
             if ev.pid in eliminated and ev.pid not in alive:
-                # Re-entry after busting.
-                entries[ev.pid] += 1
+                if eliminated[ev.pid]["left"]:
+                    # Left with chips, then sat back down: same entry, not a re-buy.
+                    warnings.append(f"{parsed.names.get(ev.pid, ev.pid)} left the game and came back")
+                else:
+                    # Re-entry after busting.
+                    entries[ev.pid] += 1
                 del eliminated[ev.pid]
             elif ev.pid not in seen_entry:
                 entries[ev.pid] += 1
             seen_entry.add(ev.pid)
             alive.add(ev.pid)
         elif ev.kind == "quit" and ev.pid:
+            alive.discard(ev.pid)
             if ev.amount and ev.amount > 0:
-                warnings.append(f"{parsed.names.get(ev.pid, ev.pid)} left with {ev.amount} chips (not counted as a bust)")
+                # Leaving with chips counts as busting at that moment. Nobody
+                # knocked them out, so no knockout or bounty credit.
+                warnings.append(f"{parsed.names.get(ev.pid, ev.pid)} left with {ev.amount:g} chips (counted as a bust)")
+                eliminated[ev.pid] = {
+                    "pid": ev.pid,
+                    "order": ev.order,
+                    "at": ev.at,
+                    "hand": None,
+                    "start_stack": ev.amount,
+                    "by": [],
+                    "left": True,
+                }
                 continue
             hand = hands_by_key.get(ev.detail.get("hand_key", ""))
-            alive.discard(ev.pid)
             eliminated[ev.pid] = {
+                "left": False,
                 "pid": ev.pid,
                 "order": ev.order,
                 "at": ev.at,
@@ -207,11 +223,14 @@ def analyze(parsed: ParsedLogs) -> dict:
             "busted_minute": _minutes(b["at"], start) if b else None,
             "busted_by": b["by"] if b else [],
             "hand": b["hand"] if b else None,
+            "left_game": bool(b and b["left"]),
         })
 
     knockouts = []
     ko_credit: dict[str, float] = defaultdict(float)
     for b in sorted(eliminated.values(), key=lambda e: e["order"]):
+        if b["left"]:
+            continue
         for pid in b["by"]:
             ko_credit[pid] += 1 / len(b["by"])
         h = hands_by_key.get(b["hand"]) if b["hand"] else None

@@ -88,6 +88,7 @@ def rebuild(record: dict, registry: Registry, tournaments: list[dict], rules: Ru
         "handle": f["name"],
         "busted_by": [mapping.get(p, p) for p in f["busted_by"]],
         "busted_minute": f["busted_minute"],
+        "left_game": f.get("left_game", False),
     } for f in analysis["finish"]]
     order = [r["player"] for r in results]
     n = len(order)

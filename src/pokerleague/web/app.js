@@ -440,7 +440,7 @@
         { key: "player", label: "Player", cls: "player", render: (r) => playerLink(r.player), sortValue: (r) => nameOf(r.player), defaultDir: "ascending" },
         { key: "won", label: "Won", num: true, render: (r) => (winnings[r.player] ? money(winnings[r.player]) : ""), sortValue: (r) => winnings[r.player] || 0 },
         ...(hasDetail ? [
-          { key: "by", label: "Knocked out by", render: (r) => (r.busted_by && r.busted_by.length ? r.busted_by.map(nameOf).join(" & ") : "") },
+          { key: "by", label: "Knocked out by", render: (r) => (r.busted_by && r.busted_by.length ? r.busted_by.map(nameOf).join(" & ") : r.left_game ? "Left the game" : "") },
           { key: "minute", label: "Out at", num: true, render: (r) => (r.busted_minute !== null && r.busted_minute !== undefined ? `${Math.round(r.busted_minute)} min` : ""), sortValue: (r) => r.busted_minute ?? 9999 },
         ] : []),
       ], resultRows, { initial: { key: "place", dir: "ascending" } })));

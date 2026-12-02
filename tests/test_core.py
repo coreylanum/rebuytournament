@@ -170,3 +170,16 @@ def test_weekly_workflow(tmp_path):
     table = season_standings(all_tournaments(store))
     doug = next(r for r in table if r["player"] == "doug-b")
     assert doug["points"] == 4 and doug["stats"]["knockouts"] == 5.0
+
+
+def test_leaving_with_chips_counts_as_bust():
+    # 12/1/2026: Jim O and wikofthenorth quit with chips during the table merge.
+    a = analyze(load_files(sorted((FIXTURES.parent / "2026-12-01").glob("*.csv"))))
+    finish = {f["name"]: f for f in a["finish"]}
+    assert a["finish"][0]["name"] == "JPro" and a["finish"][0]["busted_at"] is None
+    assert finish["wikofthenorth"]["place"] == 10 and finish["Jim O"]["place"] == 11
+    for name in ("wikofthenorth", "Jim O"):
+        assert finish[name]["left_game"] and finish[name]["busted_by"] == []
+    assert all(k["victim"] not in ("58sUXGf9b3", "CYY2hLkwLI") for k in a["knockouts"])
+    assert a["buy_ins"] == 15
+    assert not any("expected 1 player left" in w for w in a["warnings"])
