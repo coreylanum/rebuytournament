@@ -107,6 +107,38 @@ def test_upload_review_approve(env):
     assert "paid" not in site_text.replace("paid_out", "") and "@" not in site_text
 
 
+
+def test_reanalyze_and_delete_draft(env):
+    store, tmp = env
+    cookie = login(store)
+    form = {"content-type": "application/x-www-form-urlencoded"}
+    body, headers = multipart({"date": "2026-11-03"}, [("logs", p.name, p.read_bytes()) for p in LOGS])
+    admin.route(event("POST", "/admin/upload", body, headers, cookie), store)
+    admin.route(event("POST", "/admin/t/2026-11-03/paid", b"paid=doug-b", form, cookie), store)
+
+    # Simulate a draft analyzed by older code: re-running restores the real result and keeps buy-ins.
+    record = get_tournament(store, "2026-11-03")
+    record["analysis"]["finish"].reverse()
+    save_tournament(store, record)
+    page = admin.route(event("GET", "/admin/t/2026-11-03", cookie=cookie), store)
+    assert "Re-run analysis" in page["body"] and "Delete draft" in page["body"]
+    r = admin.route(event("POST", "/admin/t/2026-11-03/reanalyze", b"", form, cookie), store)
+    assert r["statusCode"] == 303
+    record = get_tournament(store, "2026-11-03")
+    assert record["placings"]["first"] == "doug-b" and record["paid"] == ["doug-b"]
+
+    # Delete needs the confirmation box, then removes the draft and its logs.
+    admin.route(event("POST", "/admin/t/2026-11-03/delete", b"", form, cookie), store)
+    assert get_tournament(store, "2026-11-03")
+    r = admin.route(event("POST", "/admin/t/2026-11-03/delete", b"confirm=yes", form, cookie), store)
+    assert r["headers"]["location"].startswith("/admin")
+    assert get_tournament(store, "2026-11-03") is None and store.list("raw/2026-11-03/") == []
+
+    # Approved and spreadsheet weeks can't be deleted.
+    with pytest.raises(ValueError):
+        admin.route(event("POST", "/admin/t/2026-10-27/delete", b"confirm=yes", form, cookie), store)
+
+
 def test_html_is_escaped(env):
     store, _ = env
     cookie = login(store)

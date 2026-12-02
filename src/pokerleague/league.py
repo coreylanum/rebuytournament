@@ -140,20 +140,51 @@ def ingest_logs(store: Store, date: str, files: list[tuple[str, str]], *, tourna
     for name, text in files:
         safe = name.replace("/", "_")
         store.put_bytes(f"raw/{date}/{safe}", text.encode(), "text/csv")
+    if tournament_url:
+        record["tournament_url"] = tournament_url
+    if host:
+        record["host"] = host
+    return _analyze_stored_logs(store, record, rules)
+
+
+def _analyze_stored_logs(store: Store, record: dict, rules: Rules = DEFAULT_RULES) -> dict:
+    date = record["date"]
     entries = []
     for key in store.list(f"raw/{date}/"):
         entries += read_log(key, text=store.get_bytes(key).decode("utf-8-sig"))
     record["analysis"] = analyze(parse_logs(entries))
     record["log_files"] = [k.rsplit("/", 1)[-1] for k in store.list(f"raw/{date}/")]
-    if tournament_url:
-        record["tournament_url"] = tournament_url
-    if host:
-        record["host"] = host
     registry = load_registry(store)
     rebuild(record, registry, all_tournaments(store), rules)
     save_registry(store, registry)  # keeps any newly learned PokerNow IDs
     save_tournament(store, record)
     return record
+
+
+def reanalyze(store: Store, date: str, rules: Rules = DEFAULT_RULES) -> dict:
+    """Re-run the analysis on a draft's stored logs (e.g. after a parser fix). Keeps paid, host and link."""
+    record = get_tournament(store, date)
+    if not record or record.get("source") != "logs":
+        raise ValueError(f"{date} has no uploaded logs")
+    if record.get("status") == "approved":
+        raise ValueError(f"{date} is approved; reopen it first")
+    if not store.list(f"raw/{date}/"):
+        raise ValueError(f"no stored logs for {date}; upload them again")
+    return _analyze_stored_logs(store, record, rules)
+
+
+def delete_draft(store: Store, date: str) -> None:
+    """Remove a draft and its uploaded logs, so the week can be uploaded from scratch."""
+    record = get_tournament(store, date)
+    if not record:
+        raise ValueError(f"no tournament on {date}")
+    if record.get("status") == "approved":
+        raise ValueError(f"{date} is approved; reopen it before deleting")
+    if record.get("source") == "sheet":
+        raise ValueError(f"{date} came from the 2026 spreadsheet and can't be deleted here")
+    for key in store.list(f"raw/{date}/"):
+        store.delete(key)
+    store.delete(tournament_key(date))
 
 
 def _refresh(store: Store, record: dict, registry: Registry | None = None) -> dict:

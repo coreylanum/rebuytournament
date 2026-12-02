@@ -244,7 +244,7 @@ def view_tournament(store: Store, req: Request, date: str) -> dict:
         checked = " checked" if r["player"] in paid else ""
         disabled = " disabled" if approved else ""
         rows.append(f'<tr><td class="num">{r["place"]}</td><td>{e(name(r["player"]))}<div class="muted">{e(r["handle"])}</div></td>'
-                    f'<td>{e(", ".join(name(p) for p in r["busted_by"]))}</td>'
+                    f'<td>{e(", ".join(name(p) for p in r["busted_by"]) or ("Left the game" if r.get("left_game") else ""))}</td>'
                     f'<td class="num">{"$%.2f" % gross[r["player"]] if gross.get(r["player"]) else ""}</td>'
                     f'<td><label><input type="checkbox" name="paid" value="{e(r["player"])}"{checked}{disabled}> paid</label></td></tr>')
     p = t.get("placings", {})
@@ -306,6 +306,15 @@ def view_tournament(store: Store, req: Request, date: str) -> dict:
 <p>Approving publishes the results and standings to the website and emails the recap to the group.</p>
 <form method="post" action="/admin/t/{e(date)}/approve"><label><input type="checkbox" name="send_email" value="yes" checked> Email the recap to the group</label><br><br>
 <button class="primary"{'' if ready else ' disabled'}>Approve and publish</button></form></div>""")
+        files = "".join(f"<li>{e(f)}</li>" for f in t.get("log_files", []))
+        parts.append(f"""<div class="card"><h2>Logs</h2><ul>{files}</ul>
+<p class="muted">To add a table, upload its log on the Tournaments page with this date. Uploading again re-reads every log for the date.</p>
+<form class="inline" method="post" action="/admin/t/{e(date)}/reanalyze"><button>Re-run analysis</button></form>
+<p class="muted">Re-reads the logs already uploaded with the current version of the system (use after a fix).
+Keeps buy-ins and player mappings; writes a new recap unless you edited it.</p>
+<form method="post" action="/admin/t/{e(date)}/delete" class="row">
+<label><input type="checkbox" name="confirm" value="yes" required> Delete this draft and its uploaded logs</label>
+<button>Delete draft</button></form></div>""")
     return page(date, "".join(parts), req)
 
 
@@ -457,6 +466,20 @@ def handle_post(store: Store, req: Request, date: str, action: str) -> dict:
             subject, text = recap_email(record, league.load_registry(store).public())
             sent = send_email(store, settings().group_email, subject, text)
         return flash_redirect(base, f"Approved. Website: {published}. Recap: {sent}.")
+    if action == "reanalyze":
+        record = league.reanalyze(store, date)
+        note = ""
+        if not record.get("unmatched"):
+            if record.get("recap", {}).get("edited"):
+                note = " Your edited recap was kept; write a new one if the results changed."
+            else:
+                write_recap(store, record)
+        return flash_redirect(base, f"Re-ran the analysis on {len(record.get('log_files', []))} log file(s).{note}")
+    if action == "delete":
+        if req.form("confirm") != "yes":
+            return flash_redirect(base, "Tick the box to confirm the delete.")
+        league.delete_draft(store, date)
+        return flash_redirect("/admin", f"Deleted the {date} draft and its logs. Upload the logs again to start over.")
     if action == "reopen":
         league.reopen(store, date)
         publish_site(store)
