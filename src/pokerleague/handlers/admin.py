@@ -391,6 +391,16 @@ def save_settings_form(store: Store, req: Request) -> dict:
 
 
 def send_invite_now(store: Store, test: bool) -> dict:
+    try:
+        return _send_invite_now(store, test)
+    except ValueError:
+        raise
+    except Exception as exc:
+        log.error("invite send failed: %s", exc)
+        raise ValueError(f"the email wasn't sent: {str(exc).split(': ', 1)[-1]}") from exc
+
+
+def _send_invite_now(store: Store, test: bool) -> dict:
     if test:
         to = settings().treasurer_email
         if not to:
@@ -434,10 +444,23 @@ def do_upload(store: Store, req: Request) -> dict:
         record = write_recap(store, record)
     cfg = settings()
     admin_url = public_base_url(req)
-    send_email(store, cfg.treasurer_email, f"Poker results for {date} are ready to review",
+    emailed = try_send_email(store, cfg.treasurer_email, f"Poker results for {date} are ready to review",
                f"Logs for {date} were uploaded ({len(record.get('log_files', []))} table logs).\n\n"
                f"Review payouts and approve: {admin_url}admin/t/{date}\n")
-    return flash_redirect(f"/admin/t/{date}", f"Uploaded {len(files)} log file(s).")
+    note = f" The treasurer email was {emailed}." if emailed.startswith("not sent") else ""
+    return flash_redirect(f"/admin/t/{date}", f"Uploaded {len(files)} log file(s).{note}")
+
+
+def try_send_email(store: Store, to: str | None, subject: str, text: str) -> str:
+    """send_email for steps that already succeeded: a failed email becomes a note, not an error page."""
+    try:
+        return send_email(store, to, subject, text)
+    except Exception as exc:
+        log.error("email to %s failed: %s", to, exc)
+        reason = str(exc).split(": ", 1)[-1]
+        if "not verified" in reason:
+            reason += " (Amazon SES is still in sandbox mode; see the README's email section)"
+        return f"not sent: {reason}"
 
 
 def handle_post(store: Store, req: Request, date: str, action: str) -> dict:
@@ -464,7 +487,7 @@ def handle_post(store: Store, req: Request, date: str, action: str) -> dict:
         sent = "not emailed"
         if req.form("send_email") == "yes":
             subject, text = recap_email(record, league.load_registry(store).public())
-            sent = send_email(store, settings().group_email, subject, text)
+            sent = try_send_email(store, settings().group_email, subject, text)
         return flash_redirect(base, f"Approved. Website: {published}. Recap: {sent}.")
     if action == "reanalyze":
         record = league.reanalyze(store, date)

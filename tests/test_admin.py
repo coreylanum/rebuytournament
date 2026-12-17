@@ -251,3 +251,24 @@ def test_scheduled_event_goes_to_invite(env, monkeypatch):
     result = admin.handler({"task": "weekly_invite"})
     assert result == {"sent": True, "date": "2026-11-03", "to": "group@example.com"}
     assert admin.handler({"task": "weekly_invite"})["sent"] is False
+
+
+def test_email_failure_after_approval_is_a_note(env, monkeypatch):
+    store, tmp_path = env
+    cookie = login(store)
+    body, headers = multipart({"date": "2026-11-03"}, [("logs", f.name, f.read_bytes()) for f in LOGS])
+    admin.route(event("POST", "/admin/upload", body, headers, cookie=cookie), store)
+    record = get_tournament(store, "2026-11-03")
+    league_paid = [r["player"] for r in record["results"]]
+    admin.route(event("POST", "/admin/t/2026-11-03/paid", "&".join(f"paid={p}" for p in league_paid).encode(), FORM, cookie=cookie), store)
+
+    def rejected(*args, **kwargs):
+        raise RuntimeError("An error occurred (MessageRejected) when calling the SendEmail operation: "
+                           "Email address is not verified. The following identities failed the check: group@example.com")
+    monkeypatch.setattr(admin, "send_email", rejected)
+    r = admin.route(event("POST", "/admin/t/2026-11-03/approve", b"send_email=yes", FORM, cookie=cookie), store)
+    assert r["statusCode"] == 303
+    from urllib.parse import unquote
+    msg = unquote(r["headers"]["location"])
+    assert "Approved." in msg and "not sent: Email address is not verified" in msg and "sandbox" in msg
+    assert get_tournament(store, "2026-11-03")["status"] == "approved"

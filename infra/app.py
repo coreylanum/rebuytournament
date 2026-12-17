@@ -11,7 +11,9 @@ Creates:
 Settings come from CDK context (cdk.json or `-c key=value`):
   group_email      Google Group address the recap goes to
   treasurer_email  who gets "ready to review" emails
-  from_email       verified SES sender (must be allowed to post to the group)
+  from_email       SES sender (must be allowed to post to the group)
+  sender_zone_id   optional Route 53 hosted zone id for from_email's domain: the stack verifies the whole
+                   domain with DKIM (records created automatically), so mail passes Gmail's sender checks
   league_name      shown on the admin pages
   site_domain      optional custom domain, e.g. poker.example.com. The deploy pauses until you add
                    the certificate's validation CNAME at your DNS provider (see the README).
@@ -31,6 +33,7 @@ from aws_cdk import (
     aws_iam as iam,
     aws_lambda as lambda_,
     aws_logs as logs,
+    aws_route53 as route53,
     aws_s3 as s3,
     aws_scheduler as scheduler,
     aws_secretsmanager as secretsmanager,
@@ -87,9 +90,28 @@ class PokerLeagueStack(cdk.Stack):
         )
 
         from_email = ctx("from_email")
-        if from_email:
+        sender_zone_id = ctx("sender_zone_id")
+        if from_email and sender_zone_id:
+            # Verify the sender's whole domain with Easy DKIM; the DKIM CNAMEs go straight into Route 53.
+            # A custom MAIL FROM subdomain (its MX and SPF records are created too) makes SPF align with the
+            # From domain as well, and bounces come back to SES instead of amazonses.com's default.
+            sender_domain = from_email.split("@", 1)[1]
+            zone = route53.PublicHostedZone.from_public_hosted_zone_attributes(
+                self, "SenderZone", hosted_zone_id=sender_zone_id, zone_name=sender_domain)
+            ses.EmailIdentity(
+                self, "SenderDomain", identity=ses.Identity.public_hosted_zone(zone),
+                mail_from_domain=f"bounce.{sender_domain}")
+            # DMARC policy for the domain. p=none only asks receivers to report, never to reject, so it
+            # can't block other mail sent from this domain (e.g. Google Workspace).
+            route53.TxtRecord(self, "SenderDmarc", zone=zone, record_name="_dmarc",
+                              values=["v=DMARC1; p=none;"])
+        elif from_email:
             # Sends a verification email to this address on first deploy.
-            ses.EmailIdentity(self, "Sender", identity=ses.Identity.email(from_email))
+            ses.EmailIdentity(self, "SenderAddress", identity=ses.Identity.email(from_email))
+        if ctx("treasurer_email"):
+            # While SES is in sandbox mode, recipients must be verified too; this keeps the treasurer's
+            # emails flowing. (Construct id kept from when the treasurer was also the sender.)
+            ses.EmailIdentity(self, "Sender", identity=ses.Identity.email(ctx("treasurer_email")))
 
         site_domain = ctx("site_domain")
         site_url = f"https://{site_domain}/" if site_domain else None

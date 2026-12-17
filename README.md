@@ -128,6 +128,31 @@ hosted zone `Z07954442P236X23QGALT`, with Namecheap pointing at the AWS nameserv
 
 These records are made by hand, not by the stack.
 
+### Email (Amazon SES)
+
+New SES accounts start in **sandbox mode**: they only send to verified addresses. The treasurer emails get
+through because the sender address is verified, but the group address isn't, so recap and invite emails to
+the group fail. (The approval and website publish still happen; the admin shows a note saying the email
+wasn't sent.) Before emailing the group:
+
+- **Request production access**: SES console (us-east-1) → Get set up / Account dashboard → *Request
+  production access*. Describe it as transactional mail: a weekly invite and results recap to a private
+  Google Group of about 30 members who asked for it. AWS usually answers within a day.
+- Or, as a stopgap, verify the group address itself (SES → Identities → Create identity → Email address);
+  the verification email goes to the group, and an owner clicks the link.
+
+Emails come from `Rebuy Club <poker@visualization.partners>` with replies going to the treasurer. Setting
+`sender_zone_id` in `infra/cdk.json` (the Route 53 hosted zone of the sender's domain) makes the stack verify
+the whole domain with DKIM and add the signing records itself, so mail passes Gmail's sender checks. It also
+adds a custom MAIL FROM domain (`bounce.<domain>`: MX and SPF records) and a `_dmarc` record with `p=none`
+(report only, so it never blocks the domain's other mail). (A
+`gmail.com` sender sent through SES fails those checks and can land in spam.) The sender has no mailbox, so
+the Google Group must accept posts from it: add it as a member with delivery set to *No email*, or allow
+anyone to post.
+
+While SES is in sandbox mode, recipients must be verified too; the stack keeps the treasurer's address
+verified so the "ready to review" emails keep arriving.
+
 ### After changing code
 
 `cdk deploy` uploads whatever is in `build/lambda`, so run both commands after any code change:

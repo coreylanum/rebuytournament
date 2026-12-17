@@ -5,9 +5,10 @@
     "league_name": "Rebuy Club",
     "group_email": "rebuyclub@googlegroups.com",
     "treasurer_email": "corey.lanum@gmail.com",
-    "from_email": "corey.lanum@gmail.com",
+    "from_email": "poker@visualization.partners",
     "recap_provider": "anthropic",
     "recap_model": "claude-opus-5-5",
-    "site_domain": "pokertournament.visualization.partners"
+    "site_domain": "pokertournament.visualization.partners",
+    "sender_zone_id": "Z07954442P236X23QGALT"
   }
 }

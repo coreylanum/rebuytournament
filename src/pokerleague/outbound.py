@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import time
 from email.message import EmailMessage
+from email.utils import formataddr
 from urllib.parse import quote, urlencode
 
 from .config import _ssm, settings
@@ -29,15 +30,19 @@ def send_email(store: Store, to: str | None, subject: str, text: str) -> str:
     if cfg.from_email:
         import boto3
 
+        extra = {"ReplyToAddresses": [cfg.treasurer_email]} if cfg.treasurer_email else {}
         resp = boto3.client("sesv2").send_email(
-            FromEmailAddress=cfg.from_email,
+            FromEmailAddress=formataddr((cfg.league_name, cfg.from_email)),
             Destination={"ToAddresses": [to]},
+            **extra,
             Content={"Simple": {"Subject": {"Data": subject}, "Body": {"Text": {"Data": text}}}},
         )
         return f"ses:{resp['MessageId']}"
     msg = EmailMessage()
-    msg["From"] = "poker-bot@localhost"
+    msg["From"] = formataddr((cfg.league_name, "poker-bot@localhost"))
     msg["To"] = to
+    if cfg.treasurer_email:
+        msg["Reply-To"] = cfg.treasurer_email
     msg["Subject"] = subject
     msg.set_content(text)
     key = f"outbox/{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-z0-9]+', '-', subject.lower())[:40]}.eml"
