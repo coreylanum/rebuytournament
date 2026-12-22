@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .league import all_tournaments, load_registry
 from .rules import DEFAULT_RULES
-from .standings import knockout_matrix, points_race, season_standings
+from .standings import allin_luck, knockout_matrix, points_race, season_standings
 from .store import Store
 
 STATIC_DIR = Path(__file__).resolve().parent / "web"
@@ -79,6 +79,7 @@ def build_site_files(store: Store) -> dict[str, bytes]:
             "standings": standings,
             "points_race": points_race(ts),
             "knockouts": knockout_matrix(ts),
+            "allin_luck": allin_luck(ts),
             "tournaments": summaries,
             "next_bounty": next_bounty,
         })

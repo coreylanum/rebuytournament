@@ -309,6 +309,197 @@
     return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
   }
 
+  // ---------- analytics charts ----------
+  // Shared frame: redraws on resize; `draw(width)` returns the svg.
+  function responsiveChart(draw, legend) {
+    const holder = h("div");
+    let lastWidth = 0;
+    new ResizeObserver(() => {
+      const width = Math.max(300, holder.clientWidth);
+      if (width === lastWidth) return;
+      lastWidth = width;
+      holder.replaceChildren(draw(width));
+    }).observe(holder);
+    return h("div", { class: "chart" }, legend || null, holder);
+  }
+
+  // One tab stop per chart. The pointer picks the closest item; arrow keys step through them in order.
+  // items: [{x, y (svg coordinates of the tooltip anchor), tip: {title, rows}, on(), off()}]
+  function hoverLayer(svg, box, items, pick, label) {
+    const overlay = s("rect", { class: "overlay", x: box.x, y: box.y, width: box.w, height: box.h, tabindex: 0, "aria-label": `${label}: use arrow keys to step through` });
+    let current = -1;
+    const clear = () => { if (current >= 0) items[current].off(); hideTooltip(); };
+    function show(i, clientX, clientY) {
+      if (current >= 0) items[current].off();
+      current = Math.max(0, Math.min(items.length - 1, i));
+      const it = items[current];
+      it.on();
+      if (clientX === undefined) {
+        const r = svg.getBoundingClientRect();
+        clientX = r.left + it.x; clientY = r.top + it.y;
+      }
+      showTooltip(clientX, clientY, it.tip.title, it.tip.rows);
+    }
+    overlay.addEventListener("pointermove", (e) => {
+      const r = svg.getBoundingClientRect();
+      show(pick(e.clientX - r.left, e.clientY - r.top), e.clientX, e.clientY);
+    });
+    overlay.addEventListener("pointerleave", clear);
+    overlay.addEventListener("focus", () => show(Math.max(0, current)));
+    overlay.addEventListener("blur", clear);
+    overlay.addEventListener("keydown", (e) => {
+      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+      if (step) { show(current + step); e.preventDefault(); }
+    });
+    svg.append(overlay);
+  }
+
+  const measure = (() => {
+    const ctx = document.createElement("canvas").getContext("2d");
+    return (text) => { ctx.font = `550 12px ${css("--font")}`; return ctx.measureText(text).width; };
+  })();
+
+  const refKey = (label, right) => [
+    s("line", { class: "ref", x1: right - measure(label) - 30, x2: right - measure(label) - 6, y1: 8, y2: 8 }),
+    s("text", { x: right, y: 12, "text-anchor": "end" }, label)];
+
+  // Scatter of players. points: [{name, x, y, rows}], most important first (they get labels first).
+  // refs(sx, sy, box) returns [{x1, y1, x2, y2, label, lx, ly, anchor}] in svg coordinates;
+  // without lx the label goes in the top right corner with a dashed key.
+  function scatterChart({ points: all, xTitle, yTitle, fmt = (v) => v, refs, zones = [], height = 428, ariaLabel }) {
+    // Players on exactly the same spot share one dot, label and tooltip.
+    const spots = new Map();
+    for (const p of all) {
+      const key = `${p.x},${p.y}`;
+      spots.has(key) ? spots.get(key).names.push(p.name) : spots.set(key, { ...p, names: [p.name] });
+    }
+    const points = [...spots.values()].map((p) => ({ ...p, title: p.names.join(", "), name: p.names.length > 2 ? `${p.names.length} players` : p.names.join(", ") }));
+    return responsiveChart((width) => {
+      const m = { top: 36, right: 20, bottom: 46, left: 44 };
+      const box = { x: m.left, y: m.top, w: width - m.left - m.right, h: height - m.top - m.bottom };
+      const xt = niceTicks(0, Math.max(...points.map((p) => p.x)), width < 500 ? 4 : 8);
+      const yt = niceTicks(0, Math.max(...points.map((p) => p.y)), 5);
+      const sx = (v) => box.x + (v / xt[xt.length - 1]) * box.w;
+      const sy = (v) => box.y + box.h - (v / yt[yt.length - 1]) * box.h;
+      const svg = s("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "group", "aria-label": ariaLabel });
+      svg.append(s("g", { class: "grid" }, yt.map((t) => s("line", { x1: box.x, x2: box.x + box.w, y1: sy(t), y2: sy(t) }))),
+        s("line", { class: "baseline", x1: box.x, x2: box.x + box.w, y1: sy(0), y2: sy(0) }),
+        ...yt.map((t) => s("text", { x: box.x - 8, y: sy(t) + 4, "text-anchor": "end" }, fmt(t))),
+        ...xt.map((t) => s("text", { x: sx(t), y: sy(0) + 18, "text-anchor": "middle" }, fmt(t))),
+        s("text", { x: box.x + box.w, y: height - 6, "text-anchor": "end" }, `${xTitle} →`),
+        s("text", { x: 0, y: 12 }, `↑ ${yTitle}`));
+
+      const taken = []; // label boxes and dots that later labels must avoid
+      const place = (text, x, y, anchor) => {
+        const w = measure(text), left = anchor === "end" ? x - w : anchor === "middle" ? x - w / 2 : x;
+        return { l: left - 2, r: left + w + 2, t: y - 11, b: y + 4 };
+      };
+      const free = (b, overLines) => b.l >= box.x && b.r <= width && b.t >= 14 && b.b <= sy(0) &&
+        !taken.some((o) => !(overLines && o.line) && b.l < o.r && b.r > o.l && b.t < o.b && b.b > o.t);
+      const dots = points.map((p) => ({ p, cx: sx(p.x), cy: sy(p.y) }));
+      dots.forEach((d) => taken.push({ l: d.cx - 6, r: d.cx + 6, t: d.cy - 6, b: d.cy + 6 }));
+      for (const r of refs(sx, sy, box)) {
+        svg.append(s("line", { class: "ref", x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 }));
+        if (r.lx === undefined) svg.append(...refKey(r.label, box.x + box.w));
+        else {
+          svg.append(s("text", { x: r.lx, y: r.ly, "text-anchor": r.anchor }, r.label));
+          taken.push(place(r.label, r.lx, r.ly, r.anchor));
+        }
+        const n = Math.ceil(Math.hypot(r.x2 - r.x1, r.y2 - r.y1) / 6); // the line itself, as a run of small boxes
+        for (let i = 0; i <= n; i++) {
+          const x = r.x1 + ((r.x2 - r.x1) * i) / n, y = r.y1 + ((r.y2 - r.y1) * i) / n;
+          taken.push({ l: x - 1, r: x + 1, t: y - 1, b: y + 1, line: true });
+        }
+      }
+      for (const [text, right, top] of width < 500 ? [] : zones) {
+        const x = right ? box.x + box.w - 4 : box.x + 6, y = top ? box.y + 16 : sy(0) - 8, anchor = right ? "end" : "start";
+        const b = place(text, x, y, anchor);
+        if (!free(b)) continue;
+        svg.append(s("text", { class: "zone", x, y, "text-anchor": anchor }, text));
+        taken.push(b);
+      }
+      // Names go beside their dot where there is room; the tooltip and table cover the rest.
+      const names = s("g");
+      for (const { p, cx, cy } of dots) {
+        const options = [[cx + 9, cy + 4, "start"], [cx - 9, cy + 4, "end"], [cx, cy - 10, "middle"], [cx, cy + 19, "middle"]];
+        const spot = options.find((o) => free(place(p.name, ...o))) || options.find((o) => free(place(p.name, ...o), true));
+        if (!spot) continue;
+        taken.push(place(p.name, ...spot));
+        names.append(s("text", { class: "end-label halo", x: spot[0], y: spot[1], "text-anchor": spot[2] }, p.name));
+      }
+      const items = dots.map(({ p, cx, cy }) => {
+        const dot = s("circle", { class: "dot", cx, cy, r: 5.5, fill: "var(--s1)" });
+        return { x: cx, y: cy, dot, tip: { title: p.title, rows: p.rows }, off: () => dot.classList.remove("active"),
+          on: () => { dot.classList.add("active"); dot.parentNode.append(dot); } };
+      });
+      svg.append(s("g", {}, items.map((it) => it.dot).reverse()), names);
+      hoverLayer(svg, { x: box.x - 8, y: box.y - 8, w: box.w + 16, h: box.h + 16 }, items, (x, y) => {
+        let best = 0, bestD = Infinity;
+        items.forEach((it, i) => { const d = (it.x - x) ** 2 + (it.y - y) ** 2; if (d < bestD) { bestD = d; best = i; } });
+        return best;
+      }, ariaLabel);
+      return svg;
+    });
+  }
+
+  // One row per player on a shared horizontal scale. rows: [{name, tip}]; mark(row, sx, cy) returns svg nodes.
+  function rowChart({ rows, min, max, ticks, fmt, mark, zero = null, pad = 0, legend, ariaLabel }) {
+    return responsiveChart((width) => {
+      const rowH = 26, top = 24;
+      const left = Math.ceil(Math.max(...rows.map((r) => measure(r.name)))) + 12;
+      const height = top + rows.length * rowH + 6;
+      const x0 = left + 8 + pad, x1 = width - 10 - pad;
+      const sx = (v) => x0 + ((v - min) / (max - min)) * (x1 - x0);
+      const svg = s("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "group", "aria-label": ariaLabel });
+      svg.append(s("g", { class: "grid" }, ticks.map((t) => s("line", { x1: sx(t), x2: sx(t), y1: top - 4, y2: height - 4 }))),
+        ...ticks.map((t) => s("text", { x: sx(t), y: 12, "text-anchor": "middle" }, fmt(t))));
+      const items = rows.map((row, i) => {
+        const cy = top + i * rowH + rowH / 2;
+        const band = s("rect", { class: "row-hover", x: 0, y: cy - rowH / 2, width, height: rowH, rx: 4, visibility: "hidden" });
+        svg.append(band, s("text", { class: "end-label", x: left, y: cy + 4, "text-anchor": "end" }, row.name), s("g", {}, mark(row, sx, cy)));
+        return { x: x1, y: cy, tip: row.tip, on: () => band.setAttribute("visibility", "visible"), off: () => band.setAttribute("visibility", "hidden") };
+      });
+      if (zero !== null) svg.append(s("line", { class: "baseline", x1: sx(zero), x2: sx(zero), y1: top - 4, y2: height - 4 }));
+      hoverLayer(svg, { x: 0, y: top, w: width, h: rows.length * rowH }, items,
+        (_, y) => Math.floor((y - top) / rowH), ariaLabel);
+      return svg;
+    }, legend);
+  }
+
+  // Bar from `a` to `b` (svg x), square at the baseline `a` and rounded at the data end `b`.
+  function hbar(a, b, cy, thickness, fill) {
+    const r = Math.min(4, Math.abs(b - a)), dir = b >= a ? 1 : -1, y = cy - thickness / 2;
+    return s("path", { fill, d: `M${a},${y}H${b - dir * r}Q${b},${y} ${b},${y + r}V${y + thickness - r}Q${b},${y + thickness} ${b - dir * r},${y + thickness}H${a}Z` });
+  }
+
+  function columnChart({ values, average, averageLabel, label, tips, ariaLabel, height = 220 }) {
+    return responsiveChart((width) => {
+      const m = { top: 24, right: 8, bottom: 26, left: 32 };
+      const box = { x: m.left, y: m.top, w: width - m.left - m.right, h: height - m.top - m.bottom };
+      const ticks = niceTicks(0, Math.max(...values), 4);
+      const sy = (v) => box.y + box.h - (v / ticks[ticks.length - 1]) * box.h;
+      const band = box.w / values.length, bw = Math.min(24, Math.max(2, band - 2));
+      const svg = s("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "group", "aria-label": ariaLabel });
+      svg.append(s("g", { class: "grid" }, ticks.map((t) => s("line", { x1: box.x, x2: box.x + box.w, y1: sy(t), y2: sy(t) }))),
+        ...ticks.map((t) => s("text", { x: box.x - 8, y: sy(t) + 4, "text-anchor": "end" }, t)));
+      const items = values.map((v, i) => {
+        const cx = box.x + band * (i + 0.5), x = cx - bw / 2, y = sy(v), r = Math.min(4, bw / 2);
+        const col = s("path", { fill: "var(--s1)", d: `M${x},${sy(0)}V${y + r}Q${x},${y} ${x + r},${y}H${x + bw - r}Q${x + bw},${y} ${x + bw},${y + r}V${sy(0)}Z` });
+        svg.append(col);
+        return { x: cx, y, tip: tips[i], on: () => col.setAttribute("opacity", 0.7), off: () => col.removeAttribute("opacity") };
+      });
+      const n = Math.min(values.length, Math.max(2, Math.floor(box.w / 90)));
+      for (const i of new Set(Array.from({ length: n }, (_, k) => Math.round((k * (values.length - 1)) / Math.max(1, n - 1))))) {
+        svg.append(s("text", { x: items[i].x, y: height - 6, "text-anchor": values.length === 1 ? "middle" : i === 0 ? "start" : i === values.length - 1 ? "end" : "middle" }, label(i)));
+      }
+      svg.append(s("line", { class: "baseline", x1: box.x, x2: box.x + box.w, y1: sy(0), y2: sy(0) }),
+        s("line", { class: "ref", x1: box.x, x2: box.x + box.w, y1: sy(average), y2: sy(average) }),
+        ...refKey(averageLabel, box.x + box.w));
+      hoverLayer(svg, box, items, (x) => Math.floor((x - box.x) / band), ariaLabel);
+      return svg;
+    });
+  }
+
   // ---------- views ----------
   async function viewStandings() {
     const data = await seasonData();
@@ -554,13 +745,153 @@
     app.replaceChildren(...sections);
   }
 
-  async function viewKnockouts() {
+  const median = (list) => {
+    const v = [...list].sort((a, b) => a - b), mid = v.length >> 1;
+    return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+  };
+  const chartCard = (title, intro, ...body) => h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "secondary" }, intro), ...body);
+  const notYet = (text) => h("p", { class: "muted" }, text);
+  const dataTable = (columns, rows, initial) => h("details", { class: "data-table" }, h("summary", {}, "Show as a table"), sortableTable(columns, rows, { initial }));
+  const playerCol = { key: "player", label: "Player", cls: "player", render: (r) => playerLink(r.player), sortValue: (r) => nameOf(r.player), defaultDir: "ascending" };
+
+  function styleCard(data) {
+    const MIN_HANDS = 50, intro = "How often each player puts money in before the flop, and how often they raise. Further right is looser; higher is more aggressive.";
+    const title = "Playing styles";
+    const rows = data.standings.filter((r) => r.stats.hands >= MIN_HANDS)
+      .map((r) => ({ player: r.player, hands: r.stats.hands, played: (100 * r.stats.vpip) / r.stats.hands, raised: (100 * r.stats.pfr) / r.stats.hands }))
+      .sort((a, b) => b.hands - a.hands);
+    if (rows.length < 3) return chartCard(title, intro, notYet(`Appears once three players have ${MIN_HANDS} hands.`));
+    const pc = (v) => `${Math.round(v)}%`;
+    const midX = median(rows.map((r) => r.played)), midY = median(rows.map((r) => r.raised));
+    return chartCard(title, intro,
+      scatterChart({
+        points: rows.map((r) => ({ name: nameOf(r.player), x: r.played, y: r.raised, rows: [
+          { value: pc(r.played), name: "of hands played" }, { value: pc(r.raised), name: "raised before the flop" }, { value: r.hands, name: "hands dealt" }] })),
+        xTitle: "Hands played", yTitle: "Raised before the flop", fmt: (v) => `${v}%`,
+        zones: [["Tight and aggressive", false, true], ["Loose and aggressive", true, true], ["Tight and passive", false, false], ["Loose and passive", true, false]],
+        refs: (sx, sy, box) => [
+          { x1: sx(midX), x2: sx(midX), y1: box.y, y2: box.y + box.h, label: `Median ${pc(midX)}`, lx: sx(midX), ly: box.y - 4, anchor: "middle" },
+          { x1: box.x, x2: box.x + box.w, y1: sy(midY), y2: sy(midY), label: `Median ${pc(midY)}`, lx: box.x + box.w, ly: sy(midY) - 6, anchor: "end" }],
+        ariaLabel: "Playing styles by player",
+      }),
+      h("p", { class: "caption" }, `Players with at least ${MIN_HANDS} hands.`),
+      dataTable([playerCol,
+        { key: "hands", label: "Hands", num: true, render: (r) => r.hands, sortValue: (r) => r.hands },
+        { key: "played", label: "Played", num: true, render: (r) => pc(r.played), sortValue: (r) => r.played },
+        { key: "raised", label: "Raised", num: true, render: (r) => pc(r.raised), sortValue: (r) => r.raised },
+      ], rows, { key: "hands", dir: "descending" }));
+  }
+
+  function luckCard(data) {
+    const MIN = 5, title = "All-in luck", intro = "Pots won in all-in showdowns, compared with what the odds said when the chips went in.";
+    const signed = (v) => (Math.abs(v) < 0.05 ? "0.0" : (v > 0 ? "+" : "−") + Math.abs(v).toFixed(1));
+    const rows = Object.entries(data.allin_luck || {}).filter(([, r]) => r.showdowns >= MIN)
+      .map(([player, r]) => ({ player, ...r, diff: r.won - r.expected }))
+      .sort((a, b) => b.diff - a.diff || nameOf(a.player).localeCompare(nameOf(b.player)));
+    if (rows.length < 3) return chartCard(title, intro, notYet(`Appears once three players have ${MIN} all-in showdowns.`));
+    const ticks = niceTicks(Math.min(0, ...rows.map((r) => r.diff)), Math.max(0, ...rows.map((r) => r.diff)), 5);
+    return chartCard(title, intro,
+      rowChart({
+        rows: rows.map((r) => ({ ...r, name: nameOf(r.player), tip: { title: nameOf(r.player), rows: [
+          { value: signed(r.diff), name: "pots vs. the odds" }, { value: r.won.toFixed(1), name: "won" },
+          { value: r.expected.toFixed(1), name: "expected" }, { value: r.showdowns, name: "all-in showdowns" }] } })),
+        min: ticks[0], max: ticks[ticks.length - 1], ticks, fmt: (v) => (v > 0 ? `+${v}` : v < 0 ? `−${-v}` : "0"), zero: 0, pad: 36,
+        mark: (r, sx, cy) => [
+          Math.abs(r.diff) >= 0.05 ? hbar(sx(0), sx(r.diff), cy, 14, r.diff > 0 ? "var(--s1)" : "var(--below)") : null,
+          s("text", { x: sx(r.diff) + (r.diff >= 0 ? 6 : -6), y: cy + 4, "text-anchor": r.diff >= 0 ? "start" : "end" }, signed(r.diff))],
+        legend: h("div", { class: "legend" },
+          h("span", { class: "key" }, h("span", { class: "square-key", style: "background:var(--s1)" }), "Won more than expected"),
+          h("span", { class: "key" }, h("span", { class: "square-key", style: "background:var(--below)" }), "Won fewer")),
+        ariaLabel: "All-in pots won compared with expected, by player",
+      }),
+      h("p", { class: "caption" }, `Players with at least ${MIN} all-in showdowns. A shared pot is split evenly between its winners.`),
+      dataTable([playerCol,
+        { key: "n", label: "All-ins shown", num: true, render: (r) => r.showdowns, sortValue: (r) => r.showdowns },
+        { key: "expected", label: "Expected", num: true, render: (r) => r.expected.toFixed(1), sortValue: (r) => r.expected },
+        { key: "won", label: "Won", num: true, render: (r) => r.won.toFixed(1), sortValue: (r) => r.won },
+        { key: "diff", label: "Difference", num: true, render: (r) => signed(r.diff), sortValue: (r) => r.diff },
+      ], rows, { key: "diff", dir: "descending" }));
+  }
+
+  function depthCard(data) {
+    const MIN = 3, title = "How deep players go", intro = "Each dot is one tournament: the share of the field that player outlasted. The bar marks their median.";
+    // Spreadsheet weeks only recorded the top places and first out, so they would skew this.
+    const logged = new Set(data.tournaments.filter((t) => t.has_logs).map((t) => t.date));
+    const rows = data.standings.map((r) => {
+      const games = r.finishes.filter((f) => logged.has(f.date) && f.of > 1).map((f) => ({ ...f, beat: (100 * (f.of - f.place)) / (f.of - 1) }));
+      return { player: r.player, games, mid: games.length ? median(games.map((g) => g.beat)) : 0, best: Math.min(...games.map((g) => g.place)) };
+    }).filter((r) => r.games.length >= MIN).sort((a, b) => b.mid - a.mid || a.best - b.best || nameOf(a.player).localeCompare(nameOf(b.player)));
+    if (rows.length < 3) return chartCard(title, intro, notYet(`Appears once three players have finished ${MIN} tournaments.`));
+    return chartCard(title, intro,
+      rowChart({
+        rows: rows.map((r) => ({ ...r, name: nameOf(r.player), tip: { title: nameOf(r.player), rows: [
+          { value: `${Math.round(r.mid)}%`, name: "median share outlasted" },
+          ...r.games.slice(-8).map((g) => ({ value: ordinal(g.place), name: `of ${g.of}, ${fmtDate(g.date)}` }))] } })),
+        min: 0, max: 100, ticks: [0, 50, 100], fmt: (v) => (v === 0 ? "First out" : v === 100 ? "Won" : `${v}%`), pad: 20,
+        mark: (r, sx, cy) => [
+          s("line", { x1: sx(0), x2: sx(100), y1: cy, y2: cy, stroke: "var(--grid)" }),
+          r.games.map((g) => s("circle", { class: "dot", cx: sx(g.beat), cy, r: 5, fill: "var(--s1)" })),
+          s("rect", { x: sx(r.mid) - 1.5, y: cy - 10, width: 3, height: 20, rx: 1.5, fill: "var(--ink)" })],
+        ariaLabel: "Share of the field outlasted in each tournament, by player",
+      }),
+      h("p", { class: "caption" }, `Players with at least ${MIN} tournaments that have hand histories.`),
+      dataTable([playerCol,
+        { key: "n", label: "Games", num: true, render: (r) => r.games.length, sortValue: (r) => r.games.length },
+        { key: "mid", label: "Median outlasted", num: true, render: (r) => `${Math.round(r.mid)}%`, sortValue: (r) => r.mid },
+        { key: "best", label: "Best finish", num: true, render: (r) => ordinal(r.best), sortValue: (r) => r.best, defaultDir: "ascending" },
+      ], rows, { key: "mid", dir: "descending" }));
+  }
+
+  function scoringCard(data) {
+    const rows = data.standings;
+    const average = rows.reduce((a, r) => a + r.points, 0) / Math.max(1, rows.reduce((a, r) => a + r.tourneys, 0));
+    return chartCard("Showing up vs. scoring", "Points against tournaments played. Players above the dashed line score more per game than the group average.",
+      scatterChart({
+        points: rows.map((r) => ({ name: nameOf(r.player), x: r.tourneys, y: r.points, rows: [
+          { value: r.points, name: r.points === 1 ? "point" : "points" }, { value: r.tourneys, name: "played" }, { value: r.points_per_tourney.toFixed(2), name: "points per game" }] })),
+        xTitle: "Tournaments played", yTitle: "Points", fmt: (v) => (Number.isInteger(v) ? v : ""),
+        refs: (sx, sy, box) => {
+          const slope = (sy(average) - sy(0)) / (sx(1) - sx(0)); // svg units; negative is up
+          const x2 = Math.min(box.x + box.w, slope ? sx(0) - box.h / slope : Infinity);
+          const y2 = sy(0) + slope * (x2 - sx(0));
+          return [{ x1: sx(0), y1: sy(0), x2, y2, label: `Average ${average.toFixed(2)} a game` }];
+        },
+        ariaLabel: "Points and tournaments played by player",
+      }),
+      h("p", { class: "caption" }, "Every player this season. The table on the Standings page has every value."));
+  }
+
+  function turnoutCard(data) {
+    const ts = data.tournaments, average = ts.reduce((a, t) => a + t.players, 0) / ts.length;
+    return chartCard("Turnout", "Players at each tournament.",
+      columnChart({
+        values: ts.map((t) => t.players), average, averageLabel: `Average ${average.toFixed(1)}`, label: (i) => fmtDate(ts[i].date),
+        tips: ts.map((t) => ({ title: fmtDate(t.date, { weekday: "short", month: "short", day: "numeric" }), rows: [
+          { value: t.players, name: "players" }, { value: nameOf(t.first), name: "won" }] })),
+        ariaLabel: "Players at each tournament",
+      }),
+      h("p", { class: "caption" }, "The Tournaments page lists every week."));
+  }
+
+  async function viewAnalytics() {
     const data = await seasonData();
     const matrix = data.knockouts || {};
-    const head = h("div", { class: "page-head" }, h("h1", {}, "Who busts whom"),
-      h("p", { class: "secondary" }, "Knockouts from tournaments with full hand histories. Rows are the player who took the chips; columns are the player knocked out. A split pot counts half."));
-    if (!Object.keys(matrix).length) { app.replaceChildren(head, h("p", { class: "muted" }, "No hand histories yet this season.")); return; }
-    app.replaceChildren(head, h("section", { class: "card" }, heatmap(matrix, "Knockout counts by hunter and victim")));
+    const logged = data.tournaments.filter((t) => t.has_logs);
+    const sectionHead = (title, text) => h("div", { class: "section-head" }, h("h2", {}, title), h("p", { class: "secondary" }, text));
+    const total = data.tournaments.length;
+    app.replaceChildren(
+      h("div", { class: "page-head" }, h("h1", {}, "Analytics"), h("p", { class: "secondary" }, `${state.season} season`)),
+      sectionHead("From the hand histories", !logged.length ? "No hand histories yet this season."
+        : logged.length === total ? `All ${total} tournament${total === 1 ? "" : "s"} this season.`
+          : `The ${logged.length} of ${total} tournaments with full hand histories, starting ${fmtDate(logged[0].date)}.`),
+      ...(logged.length ? [
+        chartCard("Who busts whom", "Rows are the player who took the chips; columns are the player knocked out. A split pot counts half.",
+          Object.keys(matrix).length ? heatmap(matrix, "Knockout counts by hunter and victim") : notYet("No knockouts recorded yet.")),
+        styleCard(data),
+        h("div", { class: "grid-2" }, luckCard(data), depthCard(data)),
+      ] : []),
+      sectionHead("The whole season", `${total} tournament${total === 1 ? "" : "s"}${logged.length < total ? ", with or without hand histories" : ""}.`),
+      ...(total >= 3 ? [scoringCard(data), turnoutCard(data)] : [notYet("Season charts appear after three tournaments.")]));
   }
 
   // ---------- routing ----------
@@ -570,14 +901,14 @@
     const [section, arg] = hash.split("/");
     document.querySelectorAll("[data-nav]").forEach((a) => {
       const active = (a.dataset.nav === "standings" && !section) || a.dataset.nav === section ||
-        (a.dataset.nav === "tournaments" && section === "t");
+        (a.dataset.nav === "tournaments" && section === "t") || (a.dataset.nav === "analytics" && section === "knockouts");
       active ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
     });
     try {
       if (section === "t" && arg) await viewTournament(decodeURIComponent(arg));
       else if (section === "p" && arg) await viewPlayer(decodeURIComponent(arg));
       else if (section === "tournaments") await viewTournaments();
-      else if (section === "knockouts") await viewKnockouts();
+      else if (section === "analytics" || section === "knockouts") await viewAnalytics(); // #/knockouts: links shared before the rename
       else await viewStandings();
     } catch (err) {
       app.replaceChildren(h("p", {}, "Couldn't load this page. "), h("p", { class: "muted" }, String(err.message || err)));

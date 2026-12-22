@@ -10,7 +10,7 @@ from pokerleague.league import (
 from pokerleague.logparser import load_files
 from pokerleague.players import Player, Registry
 from pokerleague.rules import compute_payouts
-from pokerleague.standings import season_standings
+from pokerleague.standings import allin_luck, season_standings
 from pokerleague.store import LocalStore
 
 FIXTURES = Path(__file__).parent / "fixtures" / "2026-11-03"
@@ -183,3 +183,27 @@ def test_leaving_with_chips_counts_as_bust():
     assert all(k["victim"] not in ("58sUXGf9b3", "CYY2hLkwLI") for k in a["knockouts"])
     assert a["buy_ins"] == 15
     assert not any("expected 1 player left" in w for w in a["warnings"])
+
+
+# --- analytics ----------------------------------------------------------------
+
+def test_allin_luck_compares_wins_with_equity():
+    def showdown(*players):
+        return {"players": [{"pid": pid, "equity": eq, "won": won} for pid, eq, won in players]}
+
+    weeks = [
+        {"allin_showdowns": [showdown(("a", 0.8, False), ("b", 0.2, True))]},
+        {"allin_showdowns": [showdown(("a", 0.5, True), ("b", 0.5, True))]},  # tie: half each
+        {},  # spreadsheet week, no hand history
+    ]
+    assert allin_luck(weeks) == {
+        "a": {"showdowns": 2, "expected": 1.3, "won": 0.5},
+        "b": {"showdowns": 2, "expected": 0.7, "won": 1.5},
+    }
+
+
+def test_allin_luck_balances_on_real_logs(analysis):
+    luck = allin_luck([analysis])
+    assert luck
+    assert sum(r["won"] for r in luck.values()) == pytest.approx(len(analysis["allin_showdowns"]), abs=0.1)
+    assert sum(r["expected"] for r in luck.values()) == pytest.approx(len(analysis["allin_showdowns"]), abs=0.1)

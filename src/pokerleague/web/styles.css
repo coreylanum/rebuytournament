@@ -12,6 +12,7 @@
   --s1: #2a78d6;
   --s2: #eb6834;
   --s3: #1baf7a;
+  --below: #d9403f;
   --other-line: #d3d2cb;
   --good: #006300;
   --suit-red: #c62828;
@@ -33,6 +34,7 @@
     --s1: #3987e5;
     --s2: #d95926;
     --s3: #199e70;
+  --below: #eb6263;
     --other-line: #3d3d3a;
     --good: #0ca30c;
     --suit-red: #ef6b6b;
@@ -52,6 +54,7 @@
   --s1: #3987e5;
   --s2: #d95926;
   --s3: #199e70;
+  --below: #eb6263;
   --other-line: #3d3d3a;
   --good: #0ca30c;
   --suit-red: #ef6b6b;
@@ -148,6 +151,18 @@ button.hl:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
 .chart .crosshair { stroke: var(--axis); stroke-width: 1; }
 .chart .overlay { fill: transparent; cursor: crosshair; outline: none; }
 .chart .overlay:focus-visible { stroke: var(--s1); stroke-width: 2; }
+.chart text.halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.chart text.zone { fill: var(--muted); font-style: italic; }
+.chart .ref { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart .row-hover { fill: var(--hover); }
+.chart .dot { stroke: var(--surface); stroke-width: 2; }
+.chart .dot.active, .chart .active .dot { stroke: var(--ink-2); }
+.square-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+details.data-table { margin-top: 12px; }
+details.data-table summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+.section-head { margin: 32px 0 12px; }
+.section-head h2 { font-size: 20px; margin-bottom: 2px; }
+.section-head p { margin: 0; }
 .caption { font-size: 13px; color: var(--muted); margin-top: 8px; }
 
 .tooltip {

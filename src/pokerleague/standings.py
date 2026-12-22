@@ -95,3 +95,24 @@ def knockout_matrix(tournaments: list[dict]) -> dict:
             for hunter in by:
                 counts[hunter][ko["victim"]] += 1 / len(by)
     return {h: {v: round(n, 2) for v, n in vs.items()} for h, vs in counts.items()}
+
+
+def allin_luck(tournaments: list[dict]) -> dict:
+    """Per player: all-in showdowns, pots their equity said to expect, pots won.
+
+    A pot with several winners (a tie, or a side pot) is shared equally, so
+    expected and won both add up to one per showdown (log-based weeks only).
+    """
+    luck: dict[str, dict] = defaultdict(lambda: {"showdowns": 0, "expected": 0.0, "won": 0.0})
+    for t in tournaments:
+        for sd in t.get("allin_showdowns", []):
+            winners = sum(1 for p in sd["players"] if p["won"])
+            if not winners:
+                continue
+            for p in sd["players"]:
+                row = luck[p["pid"]]
+                row["showdowns"] += 1
+                row["expected"] += p["equity"]
+                row["won"] += 1 / winners if p["won"] else 0
+    return {pid: {"showdowns": r["showdowns"], "expected": round(r["expected"], 2), "won": round(r["won"], 2)}
+            for pid, r in luck.items()}

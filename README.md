@@ -29,7 +29,7 @@ Nothing reaches the group or the website until the treasurer approves.
 | `src/pokerleague/logparser.py`, `analysis.py`, `cards.py` | PokerNow log parsing, finish order, knockouts, equity |
 | `src/pokerleague/rules.py` | payouts, bounty rollover, points |
 | `src/pokerleague/league.py` | the weekly workflow (draft → approved) |
-| `src/pokerleague/standings.py` | season standings, points race, knockout matrix |
+| `src/pokerleague/standings.py` | season standings, points race, and the Analytics page data (knockouts, all-in luck) |
 | `src/pokerleague/recap.py` | recap facts + Claude via the Anthropic API, or Bedrock (template fallback) |
 | `src/pokerleague/handlers/admin.py` | admin web app (Lambda function URL) |
 | `src/pokerleague/site.py`, `web/` | public website (static, built from approved results) |
