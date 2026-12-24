@@ -20,6 +20,7 @@ import logging
 import os
 from pathlib import Path
 
+from .cards import category_name, equity, evaluate, parse_card
 from .standings import season_standings
 
 log = logging.getLogger(__name__)
@@ -27,21 +28,49 @@ log = logging.getLogger(__name__)
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5"}
 BEDROCK_FALLBACK_MODEL = "anthropic.claude-opus-4-8"
 
-SYSTEM_PROMPT = """You write the weekly recap email for a friendly neighborhood online poker league that has played a $10 hold'em tournament every week since 2021. Readers are neighbors who know each other, so a warm, playful, lightly teasing tone works; never mean.
+SYSTEM_PROMPT = """You write the weekly recap email for a friendly neighborhood online poker league that has played a $10 hold'em tournament every week since 2021. Readers are neighbors who know each other. Most of them played, already know roughly how it went, and are opening this to relive the good parts and see who gets teased. Make it the email they look forward to: write like the funniest regular at the table telling the story of the night, not like someone reading out the results.
 
-Write about 250 words of plain text (no Markdown headings or bold; simple line breaks are fine). Include:
-- the top finishers and what they won, and who was on the bubble and first out
-- the bounty: who collected it for knocking out last week's winner, or that it rolls over and what it is worth next week
-- two or three of the best moments from the hand highlights (bad beats, big pots, coolers), with the cards
-- a line on the season standings race
+Find the story of this particular night and build the recap around it: a comeback, a revenge knockout, one player running over the table, a favorite who kept getting burned, a tightening season race. Open with that, not with a summary of the evening. Then tell the night roughly as it unfolded, slowing down for the two to four hands that mattered most. For those, set up who had what and who was ahead, then let the board deliver the news, so that someone who wasn't there feels the swing. Pass quickly over everything else.
 
-Use only the facts provided. Do not invent hands, quotes or numbers, and do not mention who has or hasn't paid. Refer to players exactly by the names given. End with a short sign-off from "the Poker Bot"."""
+The humor should come from what actually happened: the odds someone beat, the hand that betrayed them, the timing. Dry understatement, mock-epic narration of tiny stakes and a joke that returns later in the email all work well. Tease the cards and the luck more than the person, and give whoever went out early or on a bad beat an affectionate send-off. Skip stock poker cliches and puns that would fit any week.
+
+Somewhere along the way, cover:
+- the top finishers and what they won, who was on the bubble and who was first out
+- the bounty: who collected it for knocking out last week's winner, or that it rolls over, plus next week's target and what they are worth
+- the season standings race, and what this week changed
+
+Aim for 450 to 550 words of plain text in short paragraphs. It is sent as a plain-text email, so no Markdown, and start with the first line of the story because the subject line is added separately; a few playful section titles on their own lines are fine if they help.
+
+Comic exaggeration and imagery are welcome as long as nobody could mistake them for fact. Everything stated as fact must come from the data provided: do not invent hands, bets, quotes, reactions, table talk, history between players or numbers. The all-in showdowns listed are a selection that favors upsets, so take any count or claim about the whole night from allin_showdown_totals. For who was ahead at each point and what they held, go by when_all_in, chance_to_win_when_all_in and by_street rather than working it out from the cards. showdown_number gives the order the all-in hands were played in; use it to keep the story in order, but don't mention it. Avoid "the only time" or "every time" claims about a player, since you don't see every hand. Do not mention who has or hasn't paid.
+
+Introduce each player exactly by the name given ("Doug B"); after that the first name alone reads better, unless two players share it. Use he and she naturally, going by the first name; Corey and LJ are both he. If a new player's first name doesn't make it clear, use the name instead of guessing.
+
+End with a short sign-off from "the Poker Bot"."""
 
 
 def _name(aliases: dict[str, str], player: str | None) -> str | None:
     if player is None:
         return None
     return aliases.get(player, player)
+
+
+def _by_street(hands: dict[str, list[str]], board: list[str]) -> dict:
+    """What each player held, and their chance to win, after the flop, turn and river.
+
+    Worked out here so the model never has to judge from the cards who was ahead.
+    """
+    if len(hands) < 2 or len(board) != 5 or any(len(c) != 2 for c in hands.values()):
+        return {}
+    names = list(hands)
+    held = [[parse_card(c) for c in hands[name]] for name in names]
+    dealt = [parse_card(c) for c in board]
+    out = {}
+    for street, count in (("flop", 3), ("turn", 4), ("river", 5)):
+        shown = dealt[:count]
+        chances = equity(held, shown)
+        out[street] = {name: f"{category_name(evaluate(cards + shown))}, {chance:.0%} to win"
+                       for name, cards, chance in zip(names, held, chances)}
+    return out
 
 
 def build_facts(record: dict, tournaments: list[dict], aliases: dict[str, str]) -> dict:
@@ -54,25 +83,38 @@ def build_facts(record: dict, tournaments: list[dict], aliases: dict[str, str]) 
     if record not in approved:
         approved = [t for t in approved if t["date"] != record["date"]] + [record]
     table = season_standings(approved)
-    before = {r["player"]: r["rank"] for r in season_standings([t for t in approved if t["date"] < record["date"]])}
+    before = {r["player"]: r for r in season_standings([t for t in approved if t["date"] < record["date"]])}
+
+    # Showdowns are stored in the order they were played; the number lets the model keep the story in order.
+    allin_by_hand = {s["hand"]: (i, s) for i, s in enumerate(record.get("allin_showdowns", []), 1) if s.get("hand")}
+
+    def when_all_in(hand: str | None) -> dict | None:
+        if hand not in allin_by_hand:
+            return None
+        i, s = allin_by_hand[hand]
+        return {"showdown_number": i, "street": s["street"], "chance_to_win": {n(p["pid"]): f"{p['equity']:.0%}" for p in s["players"]}}
 
     knockouts = [{
-        "minute": k["minute"],
+        "minute": round(k["minute"]),
         "eliminated": n(k["victim"]),
         "by": [n(p) for p in k["by"]],
         "eliminated_cards": k["victim_cards"],
         "winner_cards": {n(p): c for p, c in k["by_cards"].items()},
         "board": k["board"],
         "winning_hand": k["winning_hand"],
+        "when_all_in": when_all_in(k.get("hand")),
+        "by_street": _by_street({n(k["victim"]): k["victim_cards"] or [], **{n(p): c for p, c in k["by_cards"].items()}}, k["board"]),
     } for k in record.get("knockouts", [])]
     showdowns = [{
+        "showdown_number": i,
         "street_when_all_in": s["street"],
-        "pot": s["pot"],
+        "pot_in_chips": round(s["pot"]),
         "board": s["board"],
         "players": [{"name": n(p["pid"]), "cards": p["cards"], "chance_to_win_when_all_in": f"{round(p['equity'] * 100)}%", "won": p["won"]} for p in s["players"]],
         "suckout": s["suckout"],
-    } for s in record.get("allin_showdowns", [])]
-    showdowns.sort(key=lambda s: (not s["suckout"], -s["pot"]))
+        "by_street": _by_street({n(p["pid"]): p["cards"] for p in s["players"]}, s["board"]),
+    } for i, s in enumerate(record.get("allin_showdowns", []), 1)]
+    showdowns.sort(key=lambda s: (not s["suckout"], -s["pot_in_chips"]))
 
     stats = record.get("player_stats", {})
     most_kos = max(stats.items(), key=lambda kv: kv[1].get("knockouts", 0), default=(None, {}))
@@ -85,7 +127,7 @@ def build_facts(record: dict, tournaments: list[dict], aliases: dict[str, str]) 
         "duration_minutes": record.get("duration_minutes"),
         "hands_played": record.get("hands_played"),
         "finish": placings,
-        "winnings": {n(p): amt for p, amt in payouts.get("gross", {}).items() if amt > 0},
+        "winnings_including_any_bounty": {n(p): amt for p, amt in payouts.get("gross", {}).items() if amt > 0},
         "bounty": {
             "target_last_weeks_winner": n(bounty.get("target")),
             "target_played": bounty.get("target_played"),
@@ -96,12 +138,14 @@ def build_facts(record: dict, tournaments: list[dict], aliases: dict[str, str]) 
             "next_week_target": placings.get("first"),
         },
         "knockouts_in_order": knockouts,
-        "allin_showdowns": showdowns[:6],
-        "biggest_pots": [{"pot": b["pot"], "won_by": [n(p) for p in b["winners"]], "with": b["description"], "board": b["board"],
+        "allin_showdown_totals": {"showdowns": len(showdowns), "won_with_35_percent_chance_or_less": sum(s["suckout"] for s in showdowns)},
+        "allin_showdowns_selected": showdowns[:6],
+        "biggest_pots": [{"pot_in_chips": round(b["pot"]), "won_by": [n(p) for p in b["winners"]], "with": b["description"], "board": b["board"],
                           "shown": {n(p): c for p, c in b["shown"].items()}} for b in record.get("biggest_pots", [])[:3]],
         "most_knockouts": {"name": n(most_kos[0]), "count": most_kos[1].get("knockouts")} if most_kos[0] else None,
         "played_the_most_hands_pct": {"name": n(loosest[0]), "pct": round(100 * loosest[1]["vpip"] / loosest[1]["hands"])} if loosest[0] else None,
-        "season_top5": [{"rank": r["rank"], "name": n(r["player"]), "points": r["points"], "rank_last_week": before.get(r["player"])} for r in table[:5]],
+        "season_top5": [{"rank": r["rank"], "name": n(r["player"]), "points": r["points"], "points_behind_leader": table[0]["points"] - r["points"],
+                         "rank_last_week": before.get(r["player"], {}).get("rank"), "points_last_week": before.get(r["player"], {}).get("points")} for r in table[:5]],
     }
 
 
@@ -110,7 +154,7 @@ def template_recap(facts: dict) -> str:
     lines = [f"Results for {facts['date']} ({facts['players']} players, ${facts['prize_pool']:g} pool):", ""]
     for key, label in [("first", "1st"), ("second", "2nd"), ("third", "3rd"), ("fourth", "4th")]:
         if f.get(key):
-            won = facts["winnings"].get(f[key])
+            won = facts["winnings_including_any_bounty"].get(f[key])
             lines.append(f"{label}: {f[key]}" + (f" (${won:g})" if won else ""))
     if f.get("bubble"):
         lines.append(f"Bubble: {f['bubble']}")

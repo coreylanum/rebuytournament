@@ -196,7 +196,8 @@ class PokerLeagueStack(cdk.Stack):
             additional_behaviors={
                 # The admin app, uncached, with cookies, query strings and form posts passed through.
                 "/admin*": cloudfront.BehaviorOptions(
-                    origin=origins.FunctionUrlOrigin(url),
+                    # Writing a recap can take close to CloudFront's default 30 seconds.
+                    origin=origins.FunctionUrlOrigin(url, read_timeout=cdk.Duration.seconds(60)),
                     viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
                     allowed_methods=cloudfront.AllowedMethods.ALLOW_ALL,
                     cache_policy=cloudfront.CachePolicy.CACHING_DISABLED,
